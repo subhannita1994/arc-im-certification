@@ -9,12 +9,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.service.catalog import (
-    SetTagRequest,
-    TagKeyValue,
-    DeleteTagRequest,
-    SecurableType,
-)
 
 import config
 
@@ -33,7 +27,44 @@ def get_workspace_client() -> WorkspaceClient:
 
 
 # ---------------------------------------------------------------------------
-# Tag helpers
+# SQL execution
+# ---------------------------------------------------------------------------
+
+def _get_warehouse_id(w: WorkspaceClient) -> str:
+    """Return the SQL warehouse ID from the app resource config, or
+    fall back to discovering the first running warehouse."""
+    wh_id = os.environ.get("DATABRICKS_WAREHOUSE_ID")
+    if wh_id:
+        return wh_id
+
+    warehouses = list(w.warehouses.list())
+    running = [wh for wh in warehouses if str(wh.state) == "RUNNING"]
+    if not running:
+        raise RuntimeError(
+            "No running SQL warehouse found. Start a warehouse or configure "
+            "the sql-warehouse app resource."
+        )
+    return running[0].id
+
+
+def _run_sql(w: WorkspaceClient, sql: str) -> Any:
+    """Execute a SQL statement via the Statement Execution API."""
+    wh_id = _get_warehouse_id(w)
+
+    from databricks.sdk.service.sql import StatementState
+
+    resp = w.statement_execution.execute_statement(
+        warehouse_id=wh_id,
+        statement=sql,
+        wait_timeout="30s",
+    )
+    if resp.status and resp.status.state == StatementState.FAILED:
+        raise RuntimeError(f"SQL execution failed: {resp.status.error}")
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Tag helpers  (uses ALTER TABLE … SET TAGS / UNSET TAGS SQL)
 # ---------------------------------------------------------------------------
 
 def set_table_tags(
@@ -41,16 +72,13 @@ def set_table_tags(
     table_fqn: str,
     tags: dict[str, str],
 ) -> None:
-    """Apply one or more key-value tags to a UC table."""
-    catalog, schema, table = table_fqn.split(".")
-    tag_kvs = [TagKeyValue(key=k, value=v) for k, v in tags.items()]
-    w.tables.set_tags(
-        SetTagRequest(
-            securable_type=SecurableType.TABLE,
-            full_name=table_fqn,
-            tags=tag_kvs,
-        )
+    """Apply one or more key-value tags to a UC table via SQL."""
+    if not tags:
+        return
+    pairs = ", ".join(
+        f"'{k}' = '{v.replace(chr(39), chr(39)+chr(39))}'" for k, v in tags.items()
     )
+    _run_sql(w, f"ALTER TABLE {table_fqn} SET TAGS ({pairs})")
 
 
 def delete_table_tags(
@@ -58,25 +86,29 @@ def delete_table_tags(
     table_fqn: str,
     keys: list[str],
 ) -> None:
-    """Remove specific tag keys from a UC table."""
-    w.tables.delete_tags(
-        DeleteTagRequest(
-            securable_type=SecurableType.TABLE,
-            full_name=table_fqn,
-            keys=keys,
-        )
-    )
+    """Remove specific tag keys from a UC table via SQL."""
+    if not keys:
+        return
+    key_list = ", ".join(f"'{k}'" for k in keys)
+    _run_sql(w, f"ALTER TABLE {table_fqn} UNSET TAGS ({key_list})")
 
 
 def get_table_tags(
     w: WorkspaceClient,
     table_fqn: str,
 ) -> dict[str, str]:
-    """Read current tags from a UC table and return as a dict."""
-    table_info = w.tables.get(table_fqn)
-    if table_info.tags is None:
+    """Read current tags from a UC table using information_schema."""
+    catalog, schema, table = table_fqn.split(".")
+    sql = f"""
+    SELECT tag_name, tag_value
+    FROM {catalog}.information_schema.table_tags
+    WHERE schema_name = '{schema}'
+      AND table_name  = '{table}'
+    """
+    resp = _run_sql(w, sql)
+    if resp.result is None or resp.result.data_array is None:
         return {}
-    return {t.key: t.value for t in table_info.tags}
+    return {row[0]: (row[1] or "") for row in resp.result.data_array}
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +126,9 @@ def set_table_description(
     table_fqn: str,
     description: str,
 ) -> None:
-    """Update the comment/description on a UC table."""
-    catalog, schema, table = table_fqn.split(".")
-    w.tables.update(
-        full_name=table_fqn,
-        comment=description,
-    )
+    """Update the comment/description on a UC table via SQL."""
+    safe_desc = description.replace("'", "''")
+    _run_sql(w, f"COMMENT ON TABLE {table_fqn} IS '{safe_desc}'")
 
 
 # ---------------------------------------------------------------------------
@@ -154,41 +183,8 @@ def apply_intake_tags(
 
 
 # ---------------------------------------------------------------------------
-# Delta queue helpers  (uses Spark SQL via statement execution)
+# Delta queue helpers
 # ---------------------------------------------------------------------------
-
-def _get_warehouse_id(w: WorkspaceClient) -> str:
-    """Return the SQL warehouse ID from the app resource config, or
-    fall back to discovering the first running warehouse."""
-    wh_id = os.environ.get("DATABRICKS_WAREHOUSE_ID")
-    if wh_id:
-        return wh_id
-
-    warehouses = list(w.warehouses.list())
-    running = [wh for wh in warehouses if str(wh.state) == "RUNNING"]
-    if not running:
-        raise RuntimeError(
-            "No running SQL warehouse found. Start a warehouse or configure "
-            "the sql-warehouse app resource."
-        )
-    return running[0].id
-
-
-def _run_sql(w: WorkspaceClient, sql: str) -> Any:
-    """Execute a SQL statement via the Statement Execution API."""
-    wh_id = _get_warehouse_id(w)
-
-    from databricks.sdk.service.sql import StatementState
-
-    resp = w.statement_execution.execute_statement(
-        warehouse_id=wh_id,
-        statement=sql,
-        wait_timeout="30s",
-    )
-    if resp.status and resp.status.state == StatementState.FAILED:
-        raise RuntimeError(f"SQL execution failed: {resp.status.error}")
-    return resp
-
 
 def insert_certification_request(
     w: WorkspaceClient,
