@@ -57,17 +57,20 @@ def run_in_notebook(spark) -> None:
 
 def run_standalone() -> None:
     """Execute from a local machine or CI using the Databricks SDK."""
+    import os
     from databricks.sdk import WorkspaceClient
 
     w = WorkspaceClient()
 
-    warehouses = list(w.warehouses.list())
-    running = [wh for wh in warehouses if str(wh.state) == "RUNNING"]
-    if not running:
-        raise RuntimeError(
-            "No running SQL warehouse found. Start one before running setup."
-        )
-    wh_id = running[0].id
+    wh_id = os.environ.get("DATABRICKS_WAREHOUSE_ID")
+    if not wh_id:
+        warehouses = list(w.warehouses.list())
+        running = [wh for wh in warehouses if str(wh.state) == "RUNNING"]
+        if not running:
+            raise RuntimeError(
+                "No running SQL warehouse found. Start one before running setup."
+            )
+        wh_id = running[0].id
 
     for stmt in SETUP_STATEMENTS:
         print(f">>> Executing:\n{stmt.strip()[:120]}...")

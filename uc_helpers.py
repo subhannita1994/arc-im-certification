@@ -3,6 +3,7 @@
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -156,20 +157,26 @@ def apply_intake_tags(
 # Delta queue helpers  (uses Spark SQL via statement execution)
 # ---------------------------------------------------------------------------
 
-def _run_sql(w: WorkspaceClient, sql: str) -> Any:
-    """Execute a SQL statement via the Statement Execution API.
+def _get_warehouse_id(w: WorkspaceClient) -> str:
+    """Return the SQL warehouse ID from the app resource config, or
+    fall back to discovering the first running warehouse."""
+    wh_id = os.environ.get("DATABRICKS_WAREHOUSE_ID")
+    if wh_id:
+        return wh_id
 
-    Inside a Databricks App we use the workspace-level SQL warehouse.
-    The SDK's statement_execution.execute_statement needs a warehouse_id;
-    we fall back to listing warehouses and picking the first running one.
-    """
     warehouses = list(w.warehouses.list())
     running = [wh for wh in warehouses if str(wh.state) == "RUNNING"]
     if not running:
         raise RuntimeError(
-            "No running SQL warehouse found. Start a warehouse before using the app."
+            "No running SQL warehouse found. Start a warehouse or configure "
+            "the sql-warehouse app resource."
         )
-    wh_id = running[0].id
+    return running[0].id
+
+
+def _run_sql(w: WorkspaceClient, sql: str) -> Any:
+    """Execute a SQL statement via the Statement Execution API."""
+    wh_id = _get_warehouse_id(w)
 
     from databricks.sdk.service.sql import StatementState
 
