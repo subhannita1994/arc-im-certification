@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # config.py — centralised constants for the ARC IM Certification POC
 # ---------------------------------------------------------------------------
-
+# ---- SQL Warehouse ID (find in SQL Warehouses → Connection details) ----
+SQL_WAREHOUSE_ID = "cd3b290bff658fa3"
 # ---- Catalog / Schema / Table locations ----
 GOVERNANCE_CATALOG = "users"
 GOVERNANCE_SCHEMA = "subhannita_sarcar"
